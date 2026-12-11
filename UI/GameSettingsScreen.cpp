@@ -16,11 +16,12 @@
 // Official git repository and contact information can be found at
 // https://github.com/hrydgard/ppsspp and http://www.ppsspp.org/.
 
-#include <atomic>
 #include "ppsspp_config.h"
 
-#include <algorithm>
-#include <set>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
 
 #include "Common/Net/Resolve.h"
 #include "Common/Audio/AudioBackend.h"
@@ -1288,544 +1289,114 @@ void GameSettingsScreen::CreateToolsSettings(UI::ViewGroup *tools) {
 		retro->SetIconRight(ImageID("I_RETROACHIEVEMENTS_LOGO"));
 	}
 
-	// These were moved here so use the wrong translation objects, to avoid having to change all inis... This isn't a sustainable situation :P
-	toolsGroup->Add(new Choice(sa->T("Savedata Manager")))->OnClick.Add([=](UI::EventParams &) {
-		screenManager()->push(new SavedataScreen(gamePath_));
-	});
-	toolsGroup->Add(new Choice(dev->T("System Information")))->OnClick.Add([=](UI::EventParams &) {
-		screenManager()->push(new SystemInfoScreen(gamePath_));
-	});
-	toolsGroup->Add(new Choice(sy->T("Developer Tools")))->OnClick.Add([=](UI::EventParams &) {
-		screenManager()->push(new DeveloperToolsScreen(gamePath_));
-	});
-	toolsGroup->Add(new Choice(ri->T("Remote disc streaming")))->OnClick.Add([=](UI::EventParams &) {
-		screenManager()->push(new RemoteISOScreen(gamePath_));
-	});
-	toolsGroup->Add(new Choice(sy->T("PSP Firmware")))->OnClick.Add([=](UI::EventParams &) {
-		screenManager()->push(new FirmwareScreen(gamePath_));
-	});
-
-	Choice *extractDataBin = tools->Add(new Choice(sy->T("Extract DATA.BIN...")));
-	extractDataBin->OnClick.Add([=](UI::EventParams &) {
-		auto sy = GetI18NCategory(I18NCat::SYSTEM);
-		auto di = GetI18NCategory(I18NCat::DIALOG);
-		if (gamePath_.empty()) {
-			g_OSD.Show(OSDType::MESSAGE_ERROR, sy->T("Open the settings from the game"),
-				sy->T("ExtractNeedsGame", "Choose the game first: DATA.BIN is taken from its disc"), 8.0f);
-			return;
-		}
-		const std::string message = std::string(sy->T("ExtractDataBinPrompt",
-			"Extract the files of DATA.BIN, decrypted, to")) + "\n" + Mods::DefaultDumpFolder().ToVisualString() +
-			"\n" + std::string(sy->T("ExtractDataBinSpace", "It takes a few minutes and about 2 GB."));
-		screenManager()->push(new PromptScreen(gamePath_, message, di->T("Extract"), di->T("Cancel"), [path = gamePath_](bool yes) {
-			if (yes)
-				StartDataBinDump(path);
-		}));
-	});
-	tools->Add(new SettingHint(sy->T("Extract DATA.BIN Tip",
-		"Monster Hunter Portable 3rd HD: every file, named by its file id, ready to edit and put in a mod folder"), extractDataBin));
-}
-
-void GameSettingsScreen::CreateSystemSettings(UI::ViewGroup *systemSettings) {
-	using namespace UI;
-
-	auto sy = GetI18NCategory(I18NCat::SYSTEM);
-	auto di = GetI18NCategory(I18NCat::DIALOG);
-	auto vr = GetI18NCategory(I18NCat::VR);
-	auto th = GetI18NCategory(I18NCat::THEMES);
-	auto psps = GetI18NCategory(I18NCat::PSPSETTINGS);  // TODO: Should move more into this section.
-
-	ChoiceGroup *uiSettings = systemSettings->Add(new ChoiceGroup(sy->T("UI")));
-
-	auto langCodeToName = [](std::string_view value) -> std::string {
-		auto &mapping = GetLangValuesMapping();
-		auto iter = mapping.find(value);
-		if (iter != mapping.end()) {
-			return iter->second.first;
-		}
-		return std::string(value);
-	};
-
-	uiSettings->Add(new ChoiceWithValueDisplay(&g_Config.sLanguageIni, sy->T("Language"), langCodeToName))->OnClick.Add([&](UI::EventParams &e) {
-		auto sy = GetI18NCategory(I18NCat::SYSTEM);
-		auto langScreen = new NewLanguageScreen(sy->T("Language"));
-		// The actual switching is handled in OnCompleted in NewLanguageScreen.
-		if (e.v)
-			langScreen->SetPopupOrigin(e.v);
-		screenManager()->push(langScreen);
-	});
-
-#if PPSSPP_PLATFORM(IOS)
-	static const char *indicator[] = {
-		"Swipe once to switch app (indicator auto-hides)",
-		"Swipe twice to switch app (indicator stays visible)"
-	};
-	PopupMultiChoice *switchMode = uiSettings->Add(new PopupMultiChoice(&g_Config.iAppSwitchMode, sy->T("App switching mode"), indicator, 0, ARRAY_SIZE(indicator), I18NCat::SYSTEM, screenManager()));
-	switchMode->OnChoice.Add([](EventParams &e) {
-		System_Notify(SystemNotification::APP_SWITCH_MODE_CHANGED);
-	});
-
-	{
-		// Note: On iPhone, iOS hides the status bar in landscape no matter what this is set to.
-		DisplayLayoutConfig &config = g_Config.GetDisplayLayoutConfig(GetDeviceOrientation());
-		uiSettings->Add(new CheckBox(&config.bImmersiveMode, sy->T("Hide status bar")))->OnClick.Add([](EventParams &e) {
-			System_Notify(SystemNotification::IMMERSIVE_MODE_CHANGE);
-		});
-	}
+#if PPSSPP_PLATFORM(MAC) || PPSSPP_PLATFORM(IOS)
+#include "Core/Util/DarwinFileSystemServices.h"
 #endif
-
-#if PPSSPP_PLATFORM(ANDROID)
-	// Hide Immersive Mode on pre-kitkat Android
-	if (System_GetPropertyInt(SYSPROP_SYSTEMVERSION) >= 19) {
-		DisplayLayoutConfig &config = g_Config.GetDisplayLayoutConfig(GetDeviceOrientation());
-		uiSettings->Add(new CheckBox(&config.bImmersiveMode, sy->T("Hide navigation bar")))->OnClick.Handle(this, &GameSettingsScreen::OnImmersiveModeChange);
-	}
-#endif
-
-	PopupSliderChoice *uiScale = uiSettings->Add(new PopupSliderChoice(&g_Config.iUIScaleFactor, -8, 8, 0, sy->T("UI size adjustment (DPI)"), screenManager()));
-	uiScale->SetZeroLabel(sy->T("Off"));
-	UIContext *ctx = screenManager()->getUIContext();
-	uiScale->OnChange.Add([ctx](UI::EventParams &e) {
-		const float dpiMul = UIScaleFactorToMultiplier(g_Config.iUIScaleFactor);
-		g_display.Recalculate(-1, -1, -1, -1, dpiMul);
-		ctx->InvalidateAtlas();
-		NativeResized();
-	});
-
-	const Path bgPng = GetSysDirectory(DIRECTORY_SYSTEM) / "background.png";
-	const Path bgJpg = GetSysDirectory(DIRECTORY_SYSTEM) / "background.jpg";
-	Choice *backgroundChoice = nullptr;
-	if (File::Exists(bgPng) || File::Exists(bgJpg)) {
-		backgroundChoice = uiSettings->Add(new Choice(sy->T("Clear UI background")));
-	} else if (System_GetPropertyBool(SYSPROP_HAS_IMAGE_BROWSER) || System_GetPropertyBool(SYSPROP_HAS_FILE_BROWSER)) {
-		backgroundChoice = uiSettings->Add(new Choice(sy->T("Set UI background...")));
-	}
-	if (backgroundChoice) {
-		backgroundChoice->OnClick.Handle(this, &GameSettingsScreen::OnChangeBackground);
-	}
-
-	uiSettings->Add(new CheckBox(&g_Config.bTransparentBackground, sy->T("Transparent UI background")));
-
-	// Shared with achievements.
-	static const char *positions[] = { "None", "Bottom Left", "Bottom Center", "Bottom Right", "Top Left", "Top Center", "Top Right", "Center Left", "Center Right" };
-
-	uiSettings->Add(new PopupMultiChoice(&g_Config.iNotificationPos, sy->T("Notification screen position"), positions, -1, ARRAY_SIZE(positions), I18NCat::DIALOG, screenManager()));
-
-	static const char *backgroundAnimations[] = { "No animation", "Floating symbols", "Recent games", "Waves", "Moving background", "Bouncing icon", "Colored floating symbols" };
-	uiSettings->Add(new PopupMultiChoice(&g_Config.iBackgroundAnimation, sy->T("UI background animation"), backgroundAnimations, 0, ARRAY_SIZE(backgroundAnimations), I18NCat::SYSTEM, screenManager()));
-
-	PopupMultiChoiceDynamic *theme = uiSettings->Add(new PopupMultiChoiceDynamic(&g_Config.sThemeName, sy->T("Theme"), GetThemeInfoNames(), I18NCat::THEMES, screenManager()));
-	theme->OnChoice.Add([](EventParams &e) {
-		UpdateTheme();
-		// Reset the tint/saturation if the theme changed.
-		if (e.b) {
-			g_Config.fUITint = 0.0f;
-			g_Config.fUISaturation = 1.0f;
-		}
-	});
-
-	Draw::DrawContext *draw = screenManager()->getDrawContext();
-
-	if (!draw->GetBugs().Has(Draw::Bugs::RASPBERRY_SHADER_COMP_HANG)) {
-		// We use shaders without tint capability on hardware with this driver bug.
-		PopupSliderChoiceFloat *tint = new PopupSliderChoiceFloat(&g_Config.fUITint, 0.0f, 1.0f, 0.0f, sy->T("Color tint"), 0.01f, screenManager());
-		tint->SetHasDropShadow(false);
-		tint->SetLiveUpdate(true);
-		uiSettings->Add(tint);
-		PopupSliderChoiceFloat *saturation = new PopupSliderChoiceFloat(&g_Config.fUISaturation, 0.0f, 2.0f, 1.0f, sy->T("Color saturation"), 0.01f, screenManager());
-		saturation->SetHasDropShadow(false);
-		saturation->SetLiveUpdate(true);
-		uiSettings->Add(saturation);
-	}
-
-	ChoiceGroup *memstickSettings = systemSettings->Add(new ChoiceGroup(sy->T("PSP Memory Stick")));
-
-	if (System_GetPropertyBool(SYSPROP_HAS_OPEN_DIRECTORY)) {
-		memstickSettings->Add(new Choice(sy->T("Show Memory Stick folder")))->OnClick.Add([](UI::EventParams &p) {
-			System_LaunchUrl(LaunchUrlType::LOCAL_FOLDER, g_Config.memStickDirectory.ToString());
-		});
-	}
 
 #if PPSSPP_PLATFORM(MAC) || PPSSPP_PLATFORM(IOS)
-	bool showItHere = true;
-#if PPSSPP_PLATFORM(IOS_APP_STORE)
-	if (g_Config.memStickDirectory == DarwinFileSystemServices::defaultMemoryStickPath()) {
-		// We still keep a way to access it on the developer tools screen.
-		showItHere = false;
-	}
-#endif
-	if (showItHere) {
-		memstickSettings->Add(new Choice(sy->T("Set Memory Stick folder")))->OnClick.Add(
-			[=](UI::EventParams &) {
-				SetMemStickDirDarwin(GetRequesterToken());
-			});	
-	}
+void SetMemStickDirDarwin(int requesterToken) {
+	auto initialPath = g_Config.memStickDirectory;
+	INFO_LOG(Log::System, "Current path: %s", initialPath.c_str());
+	System_BrowseForFolder(requesterToken, "", initialPath, [](std::string_view value, int) {
+		INFO_LOG(Log::System, "Selected path: %.*s", STR_VIEW(value));
+		DarwinFileSystemServices::setUserPreferredMemoryStickDirectory(Path(value));
+	});
+}
 #endif
 
-#if PPSSPP_PLATFORM(ANDROID)
-	if (System_GetPropertyInt(SYSPROP_DEVICE_TYPE) != DEVICE_TYPE_VR) {
-		auto memstickPath = memstickSettings->Add(new ChoiceWithCallbackValueDisplay(sy->T("Memory Stick folder"), []() {
-			return g_Config.memStickDirectory.ToVisualString();
-		}));
-		memstickPath->SetEnabled(!PSP_IsInited());
-		memstickPath->OnClick.Handle(this, &GameSettingsScreen::OnShowMemstickScreen);
+GameSettingsScreen::GameSettingsScreen(const Path &gamePath, std::string gameID, bool editThenRestore)
+	: SettingsPagesDialogScreen(gamePath, &g_Config.iSettingsCurrentTab, TabDialogFlags::HorizontalOnlyIcons | TabDialogFlags::VerticalShowIcons), gameID_(gameID), editGameSpecificThenRestore_(editThenRestore) {
+	if (editGameSpecificThenRestore_) {
+		std::shared_ptr<GameInfo> info = g_gameInfoCache->GetInfo(nullptr, gamePath_, GameInfoFlags::PARAM_SFO);
+		g_Config.LoadGameConfig(gameID_);
 	}
-#elif defined(_WIN32)
-#if PPSSPP_PLATFORM(UWP)
-	auto memstickPath = memstickSettings->Add(new ChoiceWithCallbackValueDisplay(sy->T("Memory Stick folder"), []() {
-		return g_Config.memStickDirectory.ToVisualString();
-	}));
-	memstickPath->SetEnabled(!PSP_IsInited());
-	memstickPath->OnClick.Handle(this, &GameSettingsScreen::OnShowMemstickScreen);
+
+	ReadSystemPageState(&systemState_);
+}
+
+GameSettingsScreen::~GameSettingsScreen() {
+	Reporting::Enable(systemState_.enableReports, "report.ppsspp.org");
+	Reporting::UpdateConfig();
+	if (!g_Config.Save("GameSettingsScreen::onFinish")) {
+		std::string message = "Failed to save settings!\n";
+#ifdef MOBILE_DEVICE
+		message += "Check permissions, or try to restart the device.";
 #else
-	CheckBox *myDocsChoice = memstickSettings->Add(new CheckBox(&installed_, sy->T("Memory Stick in My Documents")));
-	myDocsChoice->SetEnabledPtr(&memstickMyDocEnabled_);
-	myDocsChoice->OnClick.Handle(this, &GameSettingsScreen::OnMemoryStickMyDoc);
-	CheckBox *otherChoice = memstickSettings->Add(new CheckBox(&otherinstalled_, sy->T("Memory Stick in installed.txt")));
-	otherChoice->SetEnabledPtr(&memstickOtherEnabled_);
-	otherChoice->OnClick.Handle(this, &GameSettingsScreen::OnMemoryStickOther);
-
-	if (!System_GetPropertyBool(SYSPROP_CAN_GET_FREE_SPACE_FAST)) {
-		// It might be slow, so use an option.
-		memstickSettings->Add(new CheckBox(&g_Config.bReportAccurateFreeStorageSpace, sy->T("Report free storage space accurately")));
-	}
+		message += "Make sure this folder isn't read-only:\n";
+		message += g_Config.memStickDirectory.ToVisualString();
 #endif
-#endif
-	memstickSettings->Add(new CheckBox(&g_Config.bMemStickInserted, sy->T("Memory Stick inserted")));
-	UI::PopupSliderChoice *sizeChoice = memstickSettings->Add(new PopupSliderChoice(&g_Config.iMemStickSizeGB, 1, 32, 16, sy->T("Memory Stick size", "Memory Stick size"), screenManager(), "GB"));
-	sizeChoice->SetFormat("%d GB");
-
-	ChoiceGroup *helpSettings = systemSettings->Add(new ChoiceGroup(sy->T("Help the PPSSPP team")));
-	CheckBox *enableReportsCheckbox;
-	enableReportsCheckbox = new CheckBox(&enableReports_, sy->T("Enable Compatibility Server Reports"));
-	enableReportsCheckbox->SetEnabledFunc([]() { return Reporting::IsSupported(); });
-	helpSettings->Add(enableReportsCheckbox);
-
-	ChoiceGroup *emulationSettings = systemSettings->Add(new ChoiceGroup(sy->T("Emulation")));
-
-	emulationSettings->Add(new CheckBox(&g_Config.bFastMemory, sy->T("Fast Memory", "Fast Memory")))->OnClick.Handle(this, &GameSettingsScreen::OnJitAffectingSetting);
-	emulationSettings->Add(new CheckBox(&g_Config.bIgnoreBadMemAccess, sy->T("Ignore bad memory accesses")));
-
-	static const char *ioTimingMethods[] = { "Fast (lag on slow storage)", "Host (bugs, less lag)", "Simulate UMD delays", "Simulate UMD slow reading speed"};
-	View *ioTimingMethod = emulationSettings->Add(new PopupMultiChoice(&g_Config.iIOTimingMethod, sy->T("I/O timing method"), ioTimingMethods, 0, ARRAY_SIZE(ioTimingMethods), I18NCat::SYSTEM, screenManager()));
-	emulationSettings->Add(new CheckBox(&g_Config.bForceLagSync, sy->T("Force real clock sync (slower, less lag)")))->SetDisabledPtr(&g_Config.bAutoFrameSkip);
-	PopupSliderChoice *lockedMhz = emulationSettings->Add(new PopupSliderChoice(&g_Config.iLockedCPUSpeed, 0, 1000, 0, sy->T("Change CPU Clock", "Change CPU Clock (unstable)"), screenManager(), sy->T("MHz, 0:default")));
-	lockedMhz->SetZeroLabel(sy->T("Auto"));
-
-	auto sa = GetI18NCategory(I18NCat::SAVEDATA);
-
-	ChoiceGroup *saveStateSettings = systemSettings->Add(new ChoiceGroup(sa->T("Save states")));  // Borrow this string from the savedata manager
-
-	saveStateSettings->Add(new CheckBox(&g_Config.bEnableStateUndo, sy->T("Savestate slot backups")));
-	saveStateSettings->Add(new CheckBox(&g_Config.bConfirmLoadState, sy->T("Ask to confirm on load")));
-
-	PopupSliderChoice* savestateSlotCount = saveStateSettings->Add(new PopupSliderChoice(&g_Config.iSaveStateSlotCount, 1, 30, 5, sy->T("Savestate slot count"), screenManager()));
-	savestateSlotCount->OnChange.Add([](UI::EventParams &e) {
-		System_Notify(SystemNotification::UI);
-	});
-
-	// NOTE: We will soon support more states, but we'll keep this niche feature limited to the first five.
-	static const char *autoLoadSaveStateChoices[] = {"Off", "Oldest Save", "Newest Save", "Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5"};
-	PopupMultiChoice *autoloadSaveState = saveStateSettings->Add(new PopupMultiChoice(&g_Config.iAutoLoadSaveState, sy->T("Auto load savestate"), autoLoadSaveStateChoices, 0, ARRAY_SIZE(autoLoadSaveStateChoices), I18NCat::SYSTEM, screenManager()));
-	if (g_Config.iAutoLoadSaveState != 1) {
-		autoloadSaveState->HideChoice(1);  // Hide "Oldest Save" if not using that mode. It doesn't make sense.
+		System_Toast(message);
 	}
 
-	PopupSliderChoice *rewindInterval = saveStateSettings->Add(new PopupSliderChoice(&g_Config.iRewindSnapshotInterval, 0, 60, 0, sy->T("Rewind Snapshot Interval"), screenManager(), di->T("seconds, 0:off")));
-	rewindInterval->SetFormat(di->T("%d seconds"));
-	rewindInterval->SetZeroLabel(sy->T("Off"));
-
-	ChoiceGroup *generalSettings = systemSettings->Add(new ChoiceGroup(sy->T("General")));
-
-	PopupSliderChoice *exitConfirmation = generalSettings->Add(new PopupSliderChoice(&g_Config.iAskForExitConfirmationAfterSeconds, 0, 1200, 300, sy->T("Ask for exit confirmation after seconds"), screenManager(), "s"));
-	exitConfirmation->SetZeroLabel(sy->T("Off"));
-
-	if (System_GetPropertyBool(SYSPROP_CAN_RESTRICT_ORIENTATION)) {
-		auto co = GetI18NCategory(I18NCat::CONTROLS);
-
-		// Display rotation 
-		AddRotationPicker(screenManager(), generalSettings, true);
+	if (editGameSpecificThenRestore_) {
+		// We already saved above. Just unload the game config.
+		// Note that we are leaving the screen here in practice, we don't need to reset the bool.
+		g_Config.UnloadGameConfig();
 	}
 
-	if (System_GetPropertyBool(SYSPROP_SUPPORTS_SUSTAINED_PERF_MODE)) {
-		generalSettings->Add(new CheckBox(&g_Config.bSustainedPerformanceMode, sy->T("Sustained performance mode")))->OnClick.Handle(this, &GameSettingsScreen::OnSustainedPerformanceModeChange);
-	}
+	System_Notify(SystemNotification::UI);
 
-	generalSettings->Add(new Choice(sy->T("Restore Default Settings")))->OnClick.Handle(this, &GameSettingsScreen::OnRestoreDefaultSettings);
-
-	if (System_GetPropertyBool(SYSPROP_HAS_KEYBOARD))
-		generalSettings->Add(new CheckBox(&g_Config.bBypassOSKWithKeyboard, sy->T("Use system native keyboard")));
-
-	if (System_GetPropertyBool(SYSPROP_ENOUGH_RAM_FOR_FULL_ISO)) {
-		generalSettings->Add(new CheckBox(&g_Config.bCacheFullIsoInRam, sy->T("Cache full ISO in RAM")))->SetEnabled(!PSP_IsInited());
-	}
-
-	CheckBox *checkForUpdate = generalSettings->Add(new CheckBox(&g_Config.bCheckForNewVersion, sy->T("VersionCheck", "Check for new versions of PPSSPP")));
-	checkForUpdate->OnClick.Add([](UI::EventParams &e) {
-		// Reset the dismissed version so it will check again.
-		if (g_Config.bCheckForNewVersion) {
-			g_Config.sDismissedVersion.clear();
-		}
-	});
-	generalSettings->Add(new CheckBox(&g_Config.bScreenshotsAsPNG, sy->T("Screenshots as PNG")));
-	static const char *screenshotModeChoices[] = { "Final processed image", "Raw game image" };
-	generalSettings->Add(new PopupMultiChoice(&g_Config.iScreenshotMode, sy->T("Screenshot mode"), screenshotModeChoices, 0, ARRAY_SIZE(screenshotModeChoices), I18NCat::SYSTEM, screenManager()));
-	// TODO: Make this setting available on Mac too.
-#if PPSSPP_PLATFORM(WINDOWS) || (defined (SDL) && !defined(MOBILE_DEVICE))
-	generalSettings->Add(new CheckBox(&g_Config.bPauseOnLostFocus, sy->T("Pause when not focused")));
-#endif
-
-	auto gr = GetI18NCategory(I18NCat::GRAPHICS);
-	std::vector<std::string> cameraList = Camera::getDeviceList();
-	if (cameraList.size() >= 1) {
-		ChoiceGroup *cameraSettings = systemSettings->Add(new ChoiceGroup(gr->T("Camera")));
-		PopupMultiChoiceDynamic *cameraChoice = cameraSettings->Add(new PopupMultiChoiceDynamic(&g_Config.sCameraDevice, gr->T("Camera Device"), cameraList, I18NCat::NONE, screenManager()));
-		cameraChoice->OnChoice.Add([](UI::EventParams &e) {
-			Camera::onCameraDeviceChange();
-		});
-#if PPSSPP_PLATFORM(WINDOWS) && !PPSSPP_PLATFORM(UWP)
-		cameraSettings->Add(new CheckBox(&g_Config.bCameraMirrorHorizontal, gr->T("Mirror camera image")));
-#endif
-	}
-
-	ChoiceGroup *cheatSettings = systemSettings->Add(new ChoiceGroup(sy->T("Cheats", "Cheats")));
-	cheatSettings->Add(new CheckBox(&g_Config.bEnableCheats, sy->T("Enable Cheats")));
-	cheatSettings->Add(new CheckBox(&g_Config.bEnablePlugins, sy->T("Enable plugins")));
-
-	systemSettings->Add(new ItemHeader(sy->T("Mods")));
-	Choice *importMod = systemSettings->Add(new Choice(sy->T("Import mod...")));
-	importMod->OnClick.Add([this](UI::EventParams &e) {
-		auto sy = GetI18NCategory(I18NCat::SYSTEM);
-		System_BrowseForFolder(GetRequesterToken(), sy->T("Choose the folder of the mod"), Path(), [](std::string_view value, int) {
-			auto sy = GetI18NCategory(I18NCat::SYSTEM);
-			const Path modsFolder = ModImport::GetModsFolder();
-			const ModImport::Check check = ModImport::CheckImport(Path(value), modsFolder);
-			if (!check.mods.size()) {
-				g_OSD.Show(OSDType::MESSAGE_ERROR, sy->T("Nothing to import"), check.problem, 8.0);
-				return;
-			}
-			const ModImport::Result result = ModImport::Import(check, modsFolder);
-			std::string imported;
-			for (const std::string &id : result.imported) {
-				if (!imported.empty())
-					imported += ", ";
-				imported += id;
-			}
-			if (!result.error.empty()) {
-				g_OSD.Show(OSDType::MESSAGE_ERROR, sy->T("Could not import the mod"), result.error, 8.0);
-			} else if (!result.backups.empty()) {
-				g_OSD.Show(OSDType::MESSAGE_SUCCESS, sy->T("Mod imported"), imported + " (" + std::string(sy->T("the old copy is in MODS/.backup")) + ")", 6.0);
-			} else {
-				g_OSD.Show(OSDType::MESSAGE_SUCCESS, sy->T("Mod imported"), imported, 5.0);
-			}
-		});
-	});
-	systemSettings->Add(new Choice(sy->T("Mods...")))->OnClick.Add([this](UI::EventParams &e) {
-		screenManager()->push(new ModsScreen(gamePath_));
-	});
-	systemSettings->Add(new SettingHint(sy->T("Import mod Tip", "Copies the mod folder (the one with mod.ini) to PSP/MODS in the memory stick. Mods... turns them on, for Monster Hunter Portable 3rd HD (NPJB-40001). Unpack downloaded archives first"), importMod));
-
-	systemSettings->Add(new ItemHeader(sy->T("PSP Settings")));
-	ChoiceGroup *pspSettings = systemSettings->Add(new ChoiceGroup(sy->T("PSP Settings")));
-
-	// The ordering here is simply mapping directly to PSP_SYSTEMPARAM_LANGUAGE_*.
-	static const char *defaultLanguages[] = { "Auto", "Japanese", "English", "French", "Spanish", "German", "Italian", "Dutch", "Portuguese", "Russian", "Korean", "Chinese (traditional)", "Chinese (simplified)" };
-	pspSettings->Add(new PopupMultiChoice(&g_Config.iLanguage, psps->T("Game language"), defaultLanguages, -1, ARRAY_SIZE(defaultLanguages), I18NCat::PSPSETTINGS, screenManager()));
-	static const char *models[] = { "PSP-1000", "PSP-2000/3000" };
-	pspSettings->Add(new PopupMultiChoice(&g_Config.iPSPModel, sy->T("PSP Model"), models, 0, ARRAY_SIZE(models), I18NCat::SYSTEM, screenManager()))->SetEnabled(!PSP_IsInited());
-	UI::View *nicknameChoice = AddNicknameChoice(pspSettings);
-	pspSettings->Add(new CheckBox(&g_Config.bDayLightSavings, sy->T("Daylight savings")));
-	static const char *dateFormat[] = { "YYYYMMDD", "MMDDYYYY", "DDMMYYYY" };
-	pspSettings->Add(new PopupMultiChoice(&g_Config.iDateFormat, sy->T("Date Format"), dateFormat, 0, ARRAY_SIZE(dateFormat), I18NCat::SYSTEM, screenManager()));
-	static const char *timeFormat[] = { "24HR", "12HR" };
-	pspSettings->Add(new PopupMultiChoice(&g_Config.iTimeFormat, sy->T("Time Format"), timeFormat, 0, ARRAY_SIZE(timeFormat), I18NCat::SYSTEM, screenManager()));
-	static const char *buttonPref[] = { "Use O to confirm", "Use X to confirm" };
-	PopupMultiChoice *buttonPrefChoice = pspSettings->Add(new PopupMultiChoice(&g_Config.iButtonPreference, sy->T("Confirmation Button"), buttonPref, 0, ARRAY_SIZE(buttonPref), I18NCat::SYSTEM, screenManager()));
-	buttonPrefChoice->OnChoice.Add([](UI::EventParams &e) {
-		KeyMap::UpdateNativeMenuKeys();
-	});
-
-#if defined(_WIN32)
-	ChoiceGroup *recordingSettings = systemSettings->Add(new ChoiceGroup(sy->T("Recording")));
-	recordingSettings->Add(new CheckBox(&g_Config.bDumpFrames, sy->T("Record Display")));
-	recordingSettings->Add(new CheckBox(&g_Config.bUseFFV1, sy->T("Use Lossless Video Codec (FFV1)")));
-	recordingSettings->Add(new CheckBox(&g_Config.bDumpVideoOutput, sy->T("Use output buffer (with overlay) for recording")));
-	recordingSettings->Add(new CheckBox(&g_Config.bDumpAudio, sy->T("Record Audio")));
-	recordingSettings->Add(new CheckBox(&g_Config.bSaveLoadResetsAVdumping, sy->T("Reset Recording on Save/Load State")));
-#endif
+	// Wipe some caches after potentially changing settings.
+	// Let's not send resize messages here, handled elsewhere.
+	System_PostUIMessage(UIMessage::GPU_CONFIG_CHANGED);
 }
 
-void GameSettingsScreen::CreateVRSettings(UI::ViewGroup *vrSettings) {
-	using namespace UI;
-
-	auto vr = GetI18NCategory(I18NCat::VR);
-	int deviceType = System_GetPropertyInt(SYSPROP_DEVICE_TYPE);
-
-	if (deviceType == DEVICE_TYPE_VR) {
-		ChoiceGroup *vrGeneralSettings = vrSettings->Add(new ChoiceGroup(vr->T("Virtual reality")));
-		vrGeneralSettings->Add(new CheckBox(&g_Config.bEnableVR, vr->T("Virtual reality")));
-		vrGeneralSettings->Add(new CheckBox(&g_Config.bEnable6DoF, vr->T("6DoF movement")));
-		vrGeneralSettings->Add(new CheckBox(&g_Config.bEnableStereo, vr->T("Stereoscopic vision (Experimental)")));
-		vrGeneralSettings->Add(new CheckBox(&g_Config.bEnableImmersiveVR, vr->T("Enable immersive mode")));
-		if (IsPassthroughSupported()) {
-			vrGeneralSettings->Add(new CheckBox(&g_Config.bPassthrough, vr->T("Enable passthrough")));
-		}
-		vrGeneralSettings->Add(new CheckBox(&g_Config.bForce72Hz, vr->T("Force 72Hz update")));
-	}
-
-	ChoiceGroup *vrCameraSettings = vrSettings->Add(new ChoiceGroup(vr->T("VR camera")));
-	if (deviceType == DEVICE_TYPE_VR) {
-		vrCameraSettings->Add(new PopupSliderChoiceFloat(&g_Config.fCanvasDistance, 1.0f, 15.0f, 12.0f, vr->T("Distance to 2D menus and scenes"), 1.0f, screenManager(), ""));
-		vrCameraSettings->Add(new PopupSliderChoiceFloat(&g_Config.fCanvas3DDistance, 1.0f, 15.0f, 3.0f, vr->T("Distance to 3D scenes when VR disabled"), 1.0f, screenManager(), ""));
-	}
-	vrCameraSettings->Add(new PopupSliderChoiceFloat(&g_Config.fFieldOfViewPercentage, 100.0f, 200.0f, 100.0f, vr->T("Field of view scale"), 10.0f, screenManager(), vr->T("% of native FoV")));
-	vrCameraSettings->Add(new CheckBox(&g_Config.bRescaleHUD, vr->T("Heads-up display detection")));
-	PopupSliderChoiceFloat* vrHudScale = vrCameraSettings->Add(new PopupSliderChoiceFloat(&g_Config.fHeadUpDisplayScale, 0.0f, 1.5f, 0.3f, vr->T("Heads-up display scale"), 0.1f, screenManager(), ""));
-	vrHudScale->SetEnabledPtr(&g_Config.bRescaleHUD);
-	vrCameraSettings->Add(new CheckBox(&g_Config.bManualForceVR, vr->T("Manual switching between flat screen and VR using SCREEN key")));
+void GameSettingsScreen::OpenDeveloperTools() {
+	OpenPage("GameSettingsTools", "Developer Tools");
 }
 
-void GameSettingsScreen::OnImmersiveModeChange(UI::EventParams &e) {
-	System_Notify(SystemNotification::IMMERSIVE_MODE_CHANGE);
-	if (g_Config.iAndroidHwScale != 0) {
-		System_RecreateActivity();
-	}
-}
-
-void GameSettingsScreen::OnSustainedPerformanceModeChange(UI::EventParams &e) {
-	System_Notify(SystemNotification::SUSTAINED_PERF_CHANGE);
-}
-
-void GameSettingsScreen::OnJitAffectingSetting(UI::EventParams &e) {
-	System_PostUIMessage(UIMessage::REQUEST_CLEAR_JIT);
-}
-
-void GameSettingsScreen::OnShowMemstickScreen(UI::EventParams &e) {
-	screenManager()->push(new MemStickScreen(false));
-}
-
-#if defined(_WIN32) && !PPSSPP_PLATFORM(UWP)
-
-void GameSettingsScreen::OnMemoryStickMyDoc(UI::EventParams &e) {
-	const Path &PPSSPPpath = File::GetExeDirectory();
-	const Path installedFile = PPSSPPpath / "installed.txt";
-	installed_ = File::Exists(installedFile);
-	if (otherinstalled_) {
-		File::Delete(PPSSPPpath / "installed.txt");
-		File::CreateEmptyFile(PPSSPPpath / "installed.txt");
-		otherinstalled_ = false;
-		const std::string myDocsPath = W32Util::UserDocumentsPath() + "/PPSSPP/";
-		g_Config.memStickDirectory = Path(myDocsPath);
-	} else if (installed_) {
-		File::Delete(PPSSPPpath / "installed.txt");
-		installed_ = false;
-		g_Config.memStickDirectory = PPSSPPpath / "memstick";
-	} else {
-		FILE *f = File::OpenCFile(PPSSPPpath / "installed.txt", "wb");
-		if (f) {
-			fclose(f);
-		}
-
-		const std::string myDocsPath = W32Util::UserDocumentsPath() + "/PPSSPP/";
-		g_Config.memStickDirectory = Path(myDocsPath);
-		installed_ = true;
-	}
-}
-
-void GameSettingsScreen::OnMemoryStickOther(UI::EventParams &e) {
-	const Path &PPSSPPpath = File::GetExeDirectory();
-	if (otherinstalled_) {
-		auto di = GetI18NCategory(I18NCat::DIALOG);
-		std::string initialPath = g_Config.memStickDirectory.ToCString();
-		std::string folder = W32Util::BrowseForFolder2(MainWindow::GetHWND(), di->T("Choose PPSSPP save folder"), initialPath);
-		if (folder.size()) {
-			g_Config.memStickDirectory = Path(folder);
-			FILE *f = File::OpenCFile(PPSSPPpath / "installed.txt", "wb");
-			if (f) {
-				std::string utfstring("\xEF\xBB\xBF");
-				utfstring.append(folder);
-				fwrite(utfstring.c_str(), 1, utfstring.length(), f);
-				fclose(f);
-			}
-			installed_ = false;
-		}
-		else
-			otherinstalled_ = false;
-	}
-	else {
-		File::Delete(PPSSPPpath / "installed.txt");
-		memstickMyDocEnabled_ = true;
-		otherinstalled_ = false;
-		installed_ = false;
-		g_Config.memStickDirectory = PPSSPPpath / "memstick";
-	}
-}
-
-#endif
-
-void GameSettingsScreen::OnChangeBackground(UI::EventParams &e) {
-	const Path bgPng = GetSysDirectory(DIRECTORY_SYSTEM) / "background.png";
-	const Path bgJpg = GetSysDirectory(DIRECTORY_SYSTEM) / "background.jpg";
-
-	if (File::Exists(bgPng) || File::Exists(bgJpg)) {
-		INFO_LOG(Log::UI, "Clearing background image.");
-		// The button is in clear mode.
-		File::Delete(bgPng);
-		File::Delete(bgJpg);
-		UIBackgroundShutdown();
-		RecreateViews();
+void GameSettingsScreen::PreCreateViews() {
+	if (RecreatingForPageChange()) {
 		return;
 	}
+	ReloadAllPostShaderInfo(screenManager()->getDrawContext());
+	ReloadAllThemeInfo();
+#if defined(_WIN32) && !PPSSPP_PLATFORM(UWP)
+	CheckMemstickInstallState(&systemState_);
+#endif
+}
 
-	auto sy = GetI18NCategory(I18NCat::SYSTEM);
-	System_BrowseForImage(GetRequesterToken(), sy->T("Set UI background..."), bgJpg, [this](std::string_view value, int converted) {
-		if (converted == 1) {
-			// The platform code converted and saved the file to the desired path already.
-			INFO_LOG(Log::UI, "Platform converted the file: %.*s", STR_VIEW(value));
-		} else if (!value.empty()) {
-			Path path(value);
+// One per tab.
+struct PageDef {
+	const char *tag;
+	const char *title;  // In MAINSETTINGS.
+	const char *icon;
+	const char *helpTag;  // If null, there's no help button.
+	I18NCat cat;
+	// Null for the tabs that also take systemState_, given instead.
+	void (*build)(SettingsPage *page);
+	void (*buildWithState)(SettingsPage *page, SystemPageState *state);
+};
 
-			// Check the file format. Don't rely on the file extension here due to scoped storage URLs.
-			FILE *f = File::OpenCFile(path, "rb");
-			uint8_t buffer[8];
-			ImageFileType type = ImageFileType::UNKNOWN;
-			if (f != nullptr && 8 == fread(buffer, 1, ARRAY_SIZE(buffer), f)) {
-				type = DetectImageFileType(buffer, ARRAY_SIZE(buffer));
-			}
-			if (f) {
-				fclose(f);
-			}
+static const PageDef pageDefs[] = {
+	{ "GameSettingsGeneral", "General", "I_SLIDERS", nullptr, I18NCat::SYSTEM, nullptr, &BuildGeneralSettings },
+	{ "GameSettingsControls", "Controls", "I_CONTROLLER", "controls", I18NCat::CONTROLS, &BuildControlsSettings },
+	{ "GameSettingsGraphics", "Graphics", "I_DISPLAY", "graphics", I18NCat::GRAPHICS, &BuildGraphicsSettings },
+	{ "GameSettingsAudio", "Audio", "I_SPEAKER_MAX", "audio", I18NCat::AUDIO, &BuildAudioSettings },
+	{ "GameSettingsNetworking", "Networking", "I_WIFI", "network", I18NCat::NETWORKING, &BuildNetworkingSettings },
+	{ "GameSettingsTools", "Tools", "I_TOOLS", "tools", I18NCat::MAINSETTINGS, &BuildToolsSettings },
+	{ "GameSettingsSystem", "System", "I_PSP", "system", I18NCat::SYSTEM, nullptr, &BuildSystemSettings },
+	{ "GameSettingsVR", "VR", nullptr, nullptr, I18NCat::VR, &BuildVRSettings },
+};
 
-			std::string filename;
-			switch (type) {
-			case ImageFileType::JPEG:
-				filename = "background.jpg";
-				break;
-			case ImageFileType::PNG:
-				filename = "background.png";
-				break;
-			default:
-				break;
-			}
+void GameSettingsScreen::CreateTabs() {
+	using namespace UI;
 
-			if (!filename.empty()) {
-				Path dest = GetSysDirectory(DIRECTORY_SYSTEM) / filename;
-				File::Copy(path, dest);
-				if (path.FilePathContainsNoCase("temp_import.jpg")) {
-					INFO_LOG(Log::UI, "Deleting temp file: %s", GetFriendlyPath(path).c_str());
-					File::Delete(path);
-				}
-			} else {
-				auto sy = GetI18NCategory(I18NCat::SYSTEM);
-				g_OSD.Show(OSDType::MESSAGE_ERROR, sy->T("Only JPG and PNG images are supported"), path.GetFilename(), 5.0);
-			}
+	const SystemDeviceType deviceType = (SystemDeviceType)System_GetPropertyInt(SYSPROP_DEVICE_TYPE);
+	const bool showVR = deviceType == DEVICE_TYPE_VR || g_Config.bForceVR;
+
+	for (const PageDef &def : pageDefs) {
+		if (def.build == &BuildVRSettings && !showVR) {
+			continue;
 		}
-		// It will init again automatically.  We can't init outside a frame on Vulkan.
-		UIBackgroundShutdown();
-		RecreateViews();
-	});
-
-	// Change to a browse or clear button.
+		std::function<void(SettingsPage *)> build = def.build;
+		if (!build) {
+			build = [this, buildWithState = def.buildWithState](SettingsPage *page) {
+				buildWithState(page, &systemState_);
+			};
+		}
+		AddSettingsTab(def.tag, T(I18NCat::MAINSETTINGS, def.title), def.icon ? ImageID(def.icon) : ImageID::invalid(), def.cat, build, def.helpTag);
+	}
 }
 
 void GameSettingsScreen::dialogFinished(const Screen *dialog, DialogResult result) {
@@ -1845,47 +1416,18 @@ void GameSettingsScreen::dialogFinished(const Screen *dialog, DialogResult resul
 
 	if (result == DialogResult::DR_OK) {
 		if (equals(dialog->tag(), "RestoreSettingsScreen")) {
-			ReadConfigTemporaries();
+			ReadSystemPageState(&systemState_);
 		}
 		recreate = true;
 	}
 
-	// Show/hide the Analog Alternative Speed as appropriate - need to recreate views if this changed.
-	bool mapped = KeyMap::InputMappingsFromPspButton(VIRTKEY_SPEED_ANALOG, nullptr, true);
-	if (mapped != analogSpeedMapped_) {
-		analogSpeedMapped_ = mapped;
+	// The analog alternative speed is only shown when it's mapped.
+	if (equals(dialog->tag(), "ControlMapping")) {
 		recreate = true;
 	}
 
 	if (recreate) {
 		RecreateViews();
-	}
-}
-
-void GameSettingsScreen::CallbackMemstickFolder(bool yes) {
-	if (yes) {
-		Path memstickDirFile = g_Config.internalDataDirectory / "memstick_dir.txt";
-		std::string testWriteFile = pendingMemstickFolder_ + "/.write_verify_file";
-
-		// Already, create away.
-		if (!File::Exists(Path(pendingMemstickFolder_))) {
-			File::CreateFullPath(Path(pendingMemstickFolder_));
-		}
-		if (!File::WriteDataToFile(true, "1", 1, Path(testWriteFile))) {
-			auto sy = GetI18NCategory(I18NCat::SYSTEM);
-			g_OSD.Show(OSDType::MESSAGE_ERROR, sy->T("ChangingMemstickPathInvalid", "That path couldn't be used to save Memory Stick files."), testWriteFile, 5.0);
-			return;
-		}
-		File::Delete(Path(testWriteFile));
-
-		if (!File::WriteDataToFile(true, pendingMemstickFolder_.c_str(), pendingMemstickFolder_.size(), memstickDirFile)) {
-			WARN_LOG(Log::System, "Failed to write memstick folder to '%s'", memstickDirFile.c_str());
-		} else {
-			// Save so the settings, at least, are transferred.
-			g_Config.memStickDirectory = Path(pendingMemstickFolder_);
-			g_Config.Save("MemstickPathChanged");
-		}
-		screenManager()->RecreateAllViews();
 	}
 }
 
@@ -1908,7 +1450,7 @@ void TriggerRestart(const char *why, bool editThenRestore, const Path &gamePath)
 // From PauseScreen
 std::string GetConfirmExitMessage();
 
-void GameSettingsScreen::TriggerRestartOrDo(std::function<void()> callback) {
+void GameSettingsScreen::RestartOrDo(std::function<void()> callback) {
 	auto di = GetI18NCategory(I18NCat::DIALOG);
 
 	std::string confirmExitMessage = GetConfirmExitMessage();
@@ -1924,70 +1466,6 @@ void GameSettingsScreen::TriggerRestartOrDo(std::function<void()> callback) {
 			callback();
 		}
 	}));
-}
-
-void GameSettingsScreen::OnRenderingBackend(UI::EventParams &e) {
-	// It only makes sense to show the restart prompt if the backend was actually changed.
-	if (g_Config.iGPUBackend != (int)GetGPUBackend()) {
-		TriggerRestartOrDo([]() {
-			g_Config.iGPUBackend = (int)GetGPUBackend();
-		});
-	}
-}
-
-void GameSettingsScreen::OnRenderingDevice(UI::EventParams &e) {
-	// It only makes sense to show the restart prompt if the device was actually changed.
-	std::string *deviceNameSetting = GPUDeviceNameSetting();
-	if (deviceNameSetting && *deviceNameSetting != GetGPUBackendDevice()) {
-		auto di = GetI18NCategory(I18NCat::DIALOG);
-		TriggerRestartOrDo([this]() {
-			std::string *deviceNameSetting = GPUDeviceNameSetting();
-			if (deviceNameSetting)
-				*deviceNameSetting = GetGPUBackendDevice();
-			// Needed to redraw the setting.
-			RecreateViews();
-		});
-	}
-}
-
-void GameSettingsScreen::OnInflightFramesChoice(UI::EventParams &e) {
-	if (g_Config.iInflightFrames != prevInflightFrames_) {
-		auto di = GetI18NCategory(I18NCat::DIALOG);
-		TriggerRestartOrDo([this]() {
-			g_Config.iInflightFrames = prevInflightFrames_;
-		});
-	}
-}
-
-void GameSettingsScreen::OnAudioDevice(UI::EventParams &e) {
-	auto a = GetI18NCategory(I18NCat::AUDIO);
-	if (g_Config.sAudioDevice == a->T("Auto")) {
-		g_Config.sAudioDevice.clear();
-	}
-	System_Notify(SystemNotification::AUDIO_RESET_DEVICE);
-}
-
-void GameSettingsScreen::CallbackRestoreDefaults(bool yes) {
-	if (yes) {
-		g_Config.RestoreDefaults(RestoreSettingsBits::SETTINGS);
-		ReadConfigTemporaries();
-	}
-	System_Notify(SystemNotification::UI);
-}
-
-void GameSettingsScreen::OnRestoreDefaultSettings(UI::EventParams &e) {
-	auto sy = GetI18NCategory(I18NCat::SYSTEM);
-	if (g_Config.IsGameSpecific()) {
-		auto dev = GetI18NCategory(I18NCat::DEVELOPER);
-		auto di = GetI18NCategory(I18NCat::DIALOG);
-		auto sy = GetI18NCategory(I18NCat::SYSTEM);
-		screenManager()->push(
-			new UI::MessagePopupScreen(sy->T("Restore Default Settings"), dev->T("RestoreGameDefaultSettings", "Are you sure you want to restore the game-specific settings back to the ppsspp defaults?\n"),
-				di->T("OK"), di->T("Cancel"), [this](bool yes) { CallbackRestoreDefaults(yes); }));
-	} else {
-		std::string_view title = sy->T("Restore Default Settings");
-		screenManager()->push(new RestoreSettingsScreen(title));
-	}
 }
 
 void GestureMappingScreen::CreateTabs() {
@@ -2015,22 +1493,26 @@ void GestureMappingScreen::CreateGestureTab(UI::LinearLayout *vert, int zoneInde
 		flags |= TopBarFlags::Portrait;
 	}
 	vert->Add(new TopBar(*screenManager()->getUIContext(), flags, ApplySafeSubstitutions("%1: %2", co->T("Gesture"), di->T(zoneIndex == 0 ? "Left side" : "Right side"))));
-	vert->Add(new CheckBox(&zone.bGestureControlEnabled, co->T("Enable gesture control")));
 
-	vert->Add(new ItemHeader(co->T("Swipe")));
-	vert->Add(new PopupMultiChoice(&zone.iSwipeUp, mc->T("Swipe Up"), gestureButton, 0, ARRAY_SIZE(gestureButton), I18NCat::MAPPABLECONTROLS, screenManager()))->SetEnabledPtr(&zone.bGestureControlEnabled);
-	vert->Add(new PopupMultiChoice(&zone.iSwipeDown, mc->T("Swipe Down"), gestureButton, 0, ARRAY_SIZE(gestureButton), I18NCat::MAPPABLECONTROLS, screenManager()))->SetEnabledPtr(&zone.bGestureControlEnabled);
-	vert->Add(new PopupMultiChoice(&zone.iSwipeLeft, mc->T("Swipe Left"), gestureButton, 0, ARRAY_SIZE(gestureButton), I18NCat::MAPPABLECONTROLS, screenManager()))->SetEnabledPtr(&zone.bGestureControlEnabled);
-	vert->Add(new PopupMultiChoice(&zone.iSwipeRight, mc->T("Swipe Right"), gestureButton, 0, ARRAY_SIZE(gestureButton), I18NCat::MAPPABLECONTROLS, screenManager()))->SetEnabledPtr(&zone.bGestureControlEnabled);
-	vert->Add(new PopupSliderChoiceFloat(&zone.fSwipeSensitivity, 0.01f, 2.0f, 1.0f, co->T("Swipe sensitivity"), 0.01f, screenManager(), "x"))->SetEnabledPtr(&zone.bGestureControlEnabled);
-	vert->Add(new PopupSliderChoiceFloat(&zone.fSwipeSmoothing, 0.0f, 0.95f, 0.3f, co->T("Swipe smoothing"), 0.05f, screenManager(), "x"))->SetEnabledPtr(&zone.bGestureControlEnabled);
+	ChoiceGroupList *list = vert->Add(new ChoiceGroupList());
 
-	vert->Add(new ItemHeader(co->T("Double tap")));
-	vert->Add(new PopupMultiChoice(&zone.iDoubleTapGesture, mc->T("Double tap button"), gestureButton, 0, ARRAY_SIZE(gestureButton), I18NCat::MAPPABLECONTROLS, screenManager()));
+	list->Add(new CheckBox(&zone.bGestureControlEnabled, co->T("Enable gesture control")))->SetRoundCorners();
 
-	vert->Add(new ItemHeader(co->T("Analog Stick")));
-	vert->Add(new CheckBox(&zone.bAnalogGesture, co->T("Enable analog stick gesture")));
-	vert->Add(new PopupSliderChoiceFloat(&zone.fAnalogGestureSensitivity, 0.01f, 5.0f, 1.0f, co->T("Sensitivity"), 0.01f, screenManager(), "x"))->SetEnabledPtr(&zone.bAnalogGesture);
+	ChoiceGroup *swipeGroup = list->Add(new ChoiceGroup(co->T("Swipe")));
+
+	swipeGroup->Add(new PopupMultiChoice(&zone.iSwipeUp, mc->T("Swipe Up"), gestureButton, 0, ARRAY_SIZE(gestureButton), I18NCat::MAPPABLECONTROLS, screenManager()))->SetEnabledPtr(&zone.bGestureControlEnabled);
+	swipeGroup->Add(new PopupMultiChoice(&zone.iSwipeDown, mc->T("Swipe Down"), gestureButton, 0, ARRAY_SIZE(gestureButton), I18NCat::MAPPABLECONTROLS, screenManager()))->SetEnabledPtr(&zone.bGestureControlEnabled);
+	swipeGroup->Add(new PopupMultiChoice(&zone.iSwipeLeft, mc->T("Swipe Left"), gestureButton, 0, ARRAY_SIZE(gestureButton), I18NCat::MAPPABLECONTROLS, screenManager()))->SetEnabledPtr(&zone.bGestureControlEnabled);
+	swipeGroup->Add(new PopupMultiChoice(&zone.iSwipeRight, mc->T("Swipe Right"), gestureButton, 0, ARRAY_SIZE(gestureButton), I18NCat::MAPPABLECONTROLS, screenManager()))->SetEnabledPtr(&zone.bGestureControlEnabled);
+	swipeGroup->Add(new PopupSliderChoiceFloat(&zone.fSwipeSensitivity, 0.01f, 2.0f, 1.0f, co->T("Swipe sensitivity"), 0.01f, screenManager(), "x"))->SetEnabledPtr(&zone.bGestureControlEnabled);
+	swipeGroup->Add(new PopupSliderChoiceFloat(&zone.fSwipeSmoothing, 0.0f, 0.95f, 0.3f, co->T("Swipe smoothing"), 0.05f, screenManager(), "x"))->SetEnabledPtr(&zone.bGestureControlEnabled);
+
+	ChoiceGroup *doubleTapGroup = list->Add(new ChoiceGroup(co->T("Double tap")));
+	doubleTapGroup->Add(new PopupMultiChoice(&zone.iDoubleTapGesture, mc->T("Double tap button"), gestureButton, 0, ARRAY_SIZE(gestureButton), I18NCat::MAPPABLECONTROLS, screenManager()));
+
+	ChoiceGroup *analogGroup = list->Add(new ChoiceGroup(co->T("Analog Stick")));
+	analogGroup->Add(new CheckBox(&zone.bAnalogGesture, co->T("Enable analog stick gesture")));
+	analogGroup->Add(new PopupSliderChoiceFloat(&zone.fAnalogGestureSensitivity, 0.01f, 5.0f, 1.0f, co->T("Sensitivity"), 0.01f, screenManager(), "x"))->SetEnabledPtr(&zone.bAnalogGesture);
 }
 
 RestoreSettingsScreen::RestoreSettingsScreen(std::string_view title)

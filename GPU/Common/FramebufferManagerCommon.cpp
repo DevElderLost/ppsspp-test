@@ -943,15 +943,15 @@ void FramebufferManagerCommon::CopyToColorFromOverlappingFramebuffers(VirtualFra
 				// OK we have the pipeline, now just do the blit.
 				BlitUsingRaster(src->fbo, 0.0f, 0.0f, srcWidth, srcHeight,
 					dst->fbo, dstX1, dstY1, dstX2, dstY2, false, dst->renderScaleFactor, pipeline, pass_name);
+				if (src->fb_format != dst->fb_format) {
+					// In the same render pass.
+					WriteStencilFromReinterpret(src, dst, srcWidth, srcHeight, dstX1, dstY1, dstX2, dstY2);
+				}
 			}
 
 			if (scaleFactorX == 1.0f && dst->z_address == src->z_address && dst->z_stride == src->z_stride) {
 				// We should also copy the depth buffer in this case!
 				BlitFramebufferDepth(src, dst, true);
-			}
-
-			if (pipeline && src->fb_format != dst->fb_format) {
-				WriteStencilFromFramebufferAlpha(dst);
 			}
 		}
 	}
@@ -994,30 +994,20 @@ Draw2DPipeline *FramebufferManagerCommon::GetReinterpretPipeline(GEBufferFormat 
 	return pipeline;
 }
 
-void FramebufferManagerCommon::CaptureUIScene(VirtualFramebuffer *vfb) {
-	// MSAA framebuffers can't be copied like this, those games just don't get the protection.
-	if (!vfb->fbo || msaaLevel_ > 0)
-		return;
-	if (vfb->uiScene) {
-		int w, h;
-		draw_->GetFramebufferDimensions(vfb->uiScene, &w, &h);
-		if (w != vfb->renderWidth || h != vfb->renderHeight) {
-			vfb->uiScene->Release();
-			vfb->uiScene = nullptr;
-		}
+Draw2DPipeline *FramebufferManagerCommon::GetReinterpretStencilPipeline(GEBufferFormat from, GEBufferFormat to, bool useExport) {
+	// Which variant is decided by the device, so it doesn't change.
+	Draw2DPipeline *pipeline = reinterpretStencilFromTo_[(int)from][(int)to];
+	if (!pipeline) {
+		const Draw::Bugs &bugs = draw_->GetBugs();
+		const bool discardNeedsDepthWrite = bugs.Has(Draw::Bugs::NO_DEPTH_CANNOT_DISCARD_STENCIL_MALI) || bugs.Has(Draw::Bugs::NO_DEPTH_CANNOT_DISCARD_STENCIL_ADRENO);
+		const ReinterpretOutput output = useExport ? ReinterpretOutput::STENCIL_EXPORT : ReinterpretOutput::STENCIL_BITS;
+		static const char *const exportExtensions[1] = { g_stencilExportExtension };
+		pipeline = draw2D_.Create2DPipeline([from, to, output, discardNeedsDepthWrite](ShaderWriter &shaderWriter) -> Draw2DPipelineInfo {
+			return GenerateReinterpretFragmentShader(shaderWriter, from, to, output, discardNeedsDepthWrite);
+		}, useExport ? Slice<const char *>(exportExtensions) : Slice<const char *>::empty());
+		reinterpretStencilFromTo_[(int)from][(int)to] = pipeline;
 	}
-	if (!vfb->uiScene) {
-		vfb->uiScene = draw_->CreateFramebuffer({ vfb->renderWidth, vfb->renderHeight, 1, GetFramebufferLayers(), 0, true, "ui_scene" });
-		if (!vfb->uiScene)
-			return;
-	}
-	Draw::Aspect aspects = Draw::Aspect::COLOR_BIT;
-	if (draw_->FramebufferHasDepth(vfb->fbo) && draw_->FramebufferHasDepth(vfb->uiScene))
-		aspects = aspects | Draw::Aspect::DEPTH_BIT;
-	draw_->CopyFramebufferImage(vfb->fbo, 0, 0, 0, 0, vfb->uiScene, 0, 0, 0, 0, vfb->renderWidth, vfb->renderHeight, 1, aspects, "UISceneCapture");
-	vfb->uiSceneValid = true;
-	// The copy ends the render pass into vfb->fbo. Without binding it again, the HUD draws that follow are lost.
-	RebindFramebuffer("After UI scene capture");
+	return pipeline;
 }
 
 void FramebufferManagerCommon::DestroyFramebuf(VirtualFramebuffer *v) {
@@ -3822,6 +3812,7 @@ void FramebufferManagerCommon::ReleasePipelines() {
 	for (int i = 0; i < ARRAY_SIZE(reinterpretFromTo_); i++) {
 		for (int j = 0; j < ARRAY_SIZE(reinterpretFromTo_); j++) {
 			DoRelease(reinterpretFromTo_[i][j]);
+			DoRelease(reinterpretStencilFromTo_[i][j]);
 		}
 	}
 	DoRelease(stencilWriteSampler_);

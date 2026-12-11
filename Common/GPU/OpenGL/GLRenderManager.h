@@ -79,9 +79,10 @@ public:
 	int height;
 	GLuint colorDepth = 0;
 	bool z_stencil_;
-	// Set when the framebuffer is created. colorFormat can end up R8G8B8A8_UNORM if float rendering isn't available.
-	Draw::DataFormat colorFormat = Draw::DataFormat::R8G8B8A8_UNORM;
-	int mipLevels = 1;
+#ifdef __LIBRETRO__
+	GLRFramebuffer *vrRight = nullptr;
+	unsigned vrGeneration = 0;
+#endif
 
 private:
 	std::string tag_;
